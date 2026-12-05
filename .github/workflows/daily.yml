@@ -1,0 +1,62 @@
+name: Daily Content Factory
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 7 0 * *'
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate Daily Content
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, datetime, json, urllib.request
+
+          today = datetime.date.today().isoformat()
+          folder = f"content/{today}"
+          os.makedirs(folder, exist_ok=True)
+
+          with open("PROMPT.md", encoding="utf-8") as f:
+              prompt = f.read()
+
+          log_text = ""
+          if os.path.exists("production_log.md"):
+              with open("production_log.md", encoding="utf-8") as f:
+                  log_text = f.read()[-3000:]
+
+          full_prompt = prompt + "\n\n---\nسجل الأعمال السابقة لتجنب التكرار:\n" + log_text + "\n\n---\nالآن نفذ: إنتاج اليوم. أخرج عمل واحد فقط كامل بالترتيب المطلوب في البرومبت."
+
+          url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={os.environ['GEMINI_API_KEY']}"
+          data = json.dumps({"contents": [{"parts": [{"text": full_prompt}]}]}).encode()
+          req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+          with urllib.request.urlopen(req, timeout=120) as r:
+              res = json.loads(r.read().decode())
+
+          text = res["candidates"][0]["content"]["parts"][0]["text"]
+
+          with open(f"{folder}/post.md", "w", encoding="utf-8") as f:
+              f.write(f"# إنتاج اليوم - {today}\n\n" + text)
+
+          with open("production_log.md", "a", encoding="utf-8") as f:
+              f.write(f"\n\n---\n## {today}\n" + text[:1500])
+
+          print("DONE", folder)
+          PYEOF
+
+      - name: Save Files
+        run: |
+          git config user.name "noor-bot"
+          git config user.email "noor-bot@users.noreply.github.com"
+          git add .
+          git commit -m "Daily content $(date +%F)" || echo "nothing to commit"
+          git push
